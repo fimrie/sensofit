@@ -1,10 +1,10 @@
 """Cycle-level Creoptix versus ITC benchmark.
 
-Creoptix exports one fitted row per channel.  This benchmark first reduces
+Creoptix exports one fitted row per channel. This benchmark first reduces
 those rows to one row per experimental cycle, then compares the resulting
-cycle-level KD values with the per-compound ITC reference.  Control cycles are
-reported separately because the supplied ITC table has no control KD and the
-repeated control measurements are most useful as a fit-quality benchmark.
+cycle-level pKD values with the per-compound ITC reference. Control cycles are
+reported separately because the supplied ITC table has no control KD; their
+repeated pKD values form a reproducibility benchmark.
 
 The benchmark is deliberately data-file driven.  The raw Creoptix and ITC
 files are not packaged with the repository; callers pass their local paths to
@@ -164,6 +164,13 @@ def _root_mean_square(values: pd.Series | np.ndarray) -> float:
     return float(np.sqrt(np.mean(np.square(numeric.to_numpy(float)))))
 
 
+def to_pKD(kd_uM: pd.Series | np.ndarray | float) -> pd.Series | np.ndarray | float:
+    """Convert KD in micromolar to pKD, ``-log10(KD_M)``."""
+    values = pd.to_numeric(kd_uM, errors="coerce")
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return -np.log10(values * 1e-6)
+
+
 def aggregate_creoptix_cycles(fits: pd.DataFrame) -> pd.DataFrame:
     """Reduce channel-level fits to one row per Creoptix cycle.
 
@@ -277,6 +284,7 @@ def load_itc_reference(
         itc_KD_uM_min=("itc_KD_uM_raw", "min"),
         itc_KD_uM_max=("itc_KD_uM_raw", "max"),
     )
+    grouped["itc_pKD"] = to_pKD(grouped["itc_KD_uM"])
     return grouped.sort_values("compound_id").reset_index(drop=True)
 
 
@@ -295,27 +303,34 @@ def _correlation(
     return float(statistic)
 
 
-def _control_summary(control_cycles: pd.DataFrame) -> dict[str, Any]:
-    rmse = pd.to_numeric(control_cycles.get("cycle_rmse"), errors="coerce")
-    kd = pd.to_numeric(control_cycles.get("cycle_KD_uM"), errors="coerce")
-    finite_rmse = rmse[np.isfinite(rmse)]
-    finite_kd = kd[np.isfinite(kd) & kd.gt(0)]
+def _control_summary(
+    control_cycles: pd.DataFrame,
+    *,
+    actual_reference: str,
+) -> dict[str, Any]:
+    predicted = pd.to_numeric(
+        control_cycles.get("predicted_pKD"), errors="coerce"
+    )
+    actual = pd.to_numeric(control_cycles.get("actual_pKD"), errors="coerce")
+    error = predicted - actual
+    finite = np.isfinite(predicted) & np.isfinite(actual) & np.isfinite(error)
+    finite_error = error[finite]
     return {
         "benchmark": "control",
         "n_cycles": int(len(control_cycles)),
         "n_channels": int(control_cycles.get("n_channels", pd.Series()).sum()),
-        "fit_rmse": _root_mean_square(finite_rmse),
-        "fit_rmse_mean": float(finite_rmse.mean()) if len(finite_rmse) else np.nan,
-        "fit_rmse_median": (
-            float(finite_rmse.median()) if len(finite_rmse) else np.nan
+        "actual_reference": actual_reference,
+        "actual_pKD": (
+            float(actual[finite].median()) if finite.any() else np.nan
         ),
-        "fit_rmse_p90": (
-            float(finite_rmse.quantile(0.9)) if len(finite_rmse) else np.nan
+        "predicted_pKD_median": (
+            float(predicted[finite].median()) if finite.any() else np.nan
         ),
-        "fit_rmse_min": float(finite_rmse.min()) if len(finite_rmse) else np.nan,
-        "fit_rmse_max": float(finite_rmse.max()) if len(finite_rmse) else np.nan,
-        "cycle_KD_uM_median": (
-            float(finite_kd.median()) if len(finite_kd) else np.nan
+        "rmse_pKD": _root_mean_square(finite_error),
+        "absolute_error_pKD_median": (
+            float(finite_error.abs().median())
+            if len(finite_error)
+            else np.nan
         ),
     }
 
@@ -335,12 +350,11 @@ def _other_compound_summary(
     matched = matched.loc[finite].copy()
     predicted = predicted.loc[finite]
     reference = reference.loc[finite]
-    matched["creoptix_log10_KD_uM"] = np.log10(predicted)
-    matched["itc_log10_KD_uM"] = np.log10(reference)
-    matched["log10_KD_error"] = (
-        matched["creoptix_log10_KD_uM"] - matched["itc_log10_KD_uM"]
+    matched["predicted_pKD"] = to_pKD(predicted)
+    matched["actual_pKD"] = to_pKD(reference)
+    matched["pKD_error"] = (
+        matched["predicted_pKD"] - matched["actual_pKD"]
     )
-    matched["KD_error_uM"] = predicted - reference
 
     summary = {
         "benchmark": "other_compounds",
@@ -348,32 +362,25 @@ def _other_compound_summary(
         "n_cycles_matched": int(len(matched)),
         "n_compounds_matched": int(matched["compound_id"].nunique()),
         "n_channels_matched": int(matched["n_channels"].sum()),
-        "kd_rmse_log10_uM": _root_mean_square(matched["log10_KD_error"]),
-        "kd_rmse_uM": _root_mean_square(matched["KD_error_uM"]),
-        "spearman_rho": _correlation(
+        "rmse_pKD": _root_mean_square(matched["pKD_error"]),
+        "spearman_rho_pKD": _correlation(
             spearmanr,
-            matched["creoptix_log10_KD_uM"],
-            matched["itc_log10_KD_uM"],
+            matched["predicted_pKD"],
+            matched["actual_pKD"],
         ),
-        "pearson_r": _correlation(
+        "pearson_r_pKD": _correlation(
             pearsonr,
-            matched["creoptix_log10_KD_uM"],
-            matched["itc_log10_KD_uM"],
-        ),
-        "cycle_fit_rmse_median": (
-            float(matched["cycle_rmse"].median())
-            if matched["cycle_rmse"].notna().any()
-            else np.nan
+            matched["predicted_pKD"],
+            matched["actual_pKD"],
         ),
     }
 
     compound_summary = matched.groupby("compound_id", as_index=False).agg(
         compound=("compound", "first"),
         n_cycles=("cycle_index", "size"),
-        creoptix_KD_uM_median=("cycle_KD_uM", "median"),
-        itc_KD_uM=("itc_KD_uM", "first"),
-        log10_KD_error_median=("log10_KD_error", "median"),
-        cycle_fit_rmse_median=("cycle_rmse", "median"),
+        predicted_pKD_median=("predicted_pKD", "median"),
+        actual_pKD=("actual_pKD", "first"),
+        pKD_error_median=("pKD_error", "median"),
     )
     return summary, compound_summary.sort_values("compound_id")
 
@@ -393,17 +400,43 @@ def build_itc_benchmark(
     )
     if itc_reference["compound_id"].duplicated().any():
         raise ValueError("ITC reference table must have one row per compound")
+    itc_reference = itc_reference.copy()
+    if "itc_pKD" not in itc_reference:
+        itc_reference["itc_pKD"] = to_pKD(itc_reference["itc_KD_uM"])
 
     cycles = aggregate_creoptix_cycles(creoptix_fits)
     control = cycles.loc[cycles["is_control"]].copy()
     other = cycles.loc[~cycles["is_control"]].copy()
+    control["predicted_pKD"] = to_pKD(control["cycle_KD_uM"])
+    control_pKD = pd.to_numeric(control["predicted_pKD"], errors="coerce")
+    finite_control = control_pKD[np.isfinite(control_pKD)]
+    itc_control = itc_reference.loc[
+        itc_reference["compound_id"].eq("control")
+    ]
+    if not itc_control.empty:
+        control_reference_pKD = float(itc_control["itc_pKD"].iloc[0])
+        control_reference_source = "ITC"
+    elif not finite_control.empty:
+        control_reference_pKD = float(finite_control.median())
+        control_reference_source = "control_cycle_median"
+    else:
+        control_reference_pKD = np.nan
+        control_reference_source = "none"
+    control["actual_pKD"] = control_reference_pKD
+    control["pKD_error"] = control["predicted_pKD"] - control["actual_pKD"]
+
     other = other.merge(
         itc_reference,
         on="compound_id",
         how="left",
         validate="many_to_one",
     )
-    other["itc_match"] = other["itc_KD_uM"].notna()
+    other["predicted_pKD"] = to_pKD(other["cycle_KD_uM"])
+    other["actual_pKD"] = other["itc_pKD"]
+    other["pKD_error"] = other["predicted_pKD"] - other["actual_pKD"]
+    other["itc_match"] = (
+        np.isfinite(pd.to_numeric(other["actual_pKD"], errors="coerce"))
+    )
     other_summary, compound_summary = _other_compound_summary(other)
 
     unmatched = other.loc[~other["itc_match"]].groupby(
@@ -419,7 +452,9 @@ def build_itc_benchmark(
             drop=True
         ),
         itc_reference=itc_reference.copy(),
-        control_summary=_control_summary(control),
+        control_summary=_control_summary(
+            control, actual_reference=control_reference_source
+        ),
         other_compound_summary=other_summary,
         compound_summary=compound_summary,
         unmatched_compounds=unmatched.sort_values("compound_id").reset_index(
@@ -438,6 +473,73 @@ def run_itc_benchmark(
     fit_frame = pd.read_csv(creoptix_fits)
     reference = load_itc_reference(itc_data, kd_column=itc_kd_column)
     return build_itc_benchmark(fit_frame, reference)
+
+
+def _plot_panel(ax, frame: pd.DataFrame, title: str) -> None:
+    columns = ["actual_pKD", "predicted_pKD"]
+    values = frame[columns].apply(pd.to_numeric, errors="coerce").dropna()
+    if values.empty:
+        ax.text(
+            0.5,
+            0.5,
+            "No matched observations",
+            ha="center",
+            va="center",
+            transform=ax.transAxes,
+        )
+        ax.set_title(title)
+    else:
+        ax.scatter(
+            values["actual_pKD"],
+            values["predicted_pKD"],
+            s=32,
+            alpha=0.8,
+            edgecolor="white",
+            linewidth=0.5,
+        )
+        low = float(values.min().min())
+        high = float(values.max().max())
+        if np.isclose(low, high):
+            padding = max(0.5, abs(low) * 0.05)
+            low -= padding
+            high += padding
+        line = np.array([low, high])
+        ax.plot(line, line, color="0.35", linestyle="--", linewidth=1)
+        ax.set_xlim(low, high)
+        ax.set_ylim(low, high)
+        ax.set_aspect("equal", adjustable="box")
+        ax.set_title(f"{title} (n={len(values)})")
+    ax.set_xlabel("Actual pKD")
+    ax.set_ylabel("Predicted pKD")
+    ax.grid(True, alpha=0.25)
+
+
+def plot_predicted_vs_actual(
+    result: ItcBenchmarkResult,
+    output_path: str | Path | None = None,
+):
+    """Create side-by-side predicted-versus-actual pKD scatter plots."""
+    from matplotlib import pyplot as plt
+
+    matched_other = result.other_compound_cycles.loc[
+        result.other_compound_cycles["itc_match"]
+    ]
+    figure, axes = plt.subplots(
+        1,
+        2,
+        figsize=(10, 4.5),
+        constrained_layout=True,
+    )
+    _plot_panel(
+        axes[0],
+        result.control_cycles,
+        "Control repeatability",
+    )
+    _plot_panel(axes[1], matched_other, "Other compounds")
+    figure.suptitle("Creoptix predicted versus actual pKD")
+    if output_path is not None:
+        figure.savefig(output_path, dpi=180, bbox_inches="tight")
+    return figure, axes
 
 
 def _json_safe(value: Any) -> Any:
@@ -478,6 +580,12 @@ def write_itc_benchmark_outputs(
     pd.DataFrame([result.other_compound_summary]).to_csv(
         output / "other_compound_summary.csv", index=False
     )
+    figure, _ = plot_predicted_vs_actual(
+        result, output / "predicted_vs_actual.png"
+    )
+    from matplotlib import pyplot as plt
+
+    plt.close(figure)
 
     metrics: dict[str, Any] = {
         "control": result.control_summary,
@@ -535,7 +643,7 @@ def main(argv: list[str] | None = None) -> None:
             "cycle_KD_aggregation": "median across usable channels",
             "cycle_rmse_aggregation": "pooled root mean square across channels",
             "itc_duplicate_aggregation": "median KD per normalized compound",
-            "comparison_scale": "log10(KD_uM)",
+            "comparison_scale": "pKD = -log10(KD_M)",
         },
     )
     print(pd.DataFrame([result.control_summary]).to_string(index=False))

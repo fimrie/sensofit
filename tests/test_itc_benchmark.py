@@ -38,6 +38,17 @@ def _fits():
                 "rmse": 2.0,
                 "success": True,
             },
+            {
+                "source_file": "run.cxw",
+                "rk_serie_id": 1,
+                "cycle_index": 11,
+                "channel": "FC2-FC1",
+                "compound_type": "ControlSample",
+                "compound": "control",
+                "KD_uM": 4.0,
+                "rmse": 1.0,
+                "success": True,
+            },
             # Two cycles of the same sample must remain two observations.
             {
                 "source_file": "run.cxw",
@@ -151,7 +162,7 @@ def test_cycle_aggregation_uses_median_kd_and_pooled_rmse():
 
     sample = cycles.loc[cycles["cycle_index"].eq("20")].iloc[0]
     assert sample["cycle_KD_uM"] == 2.0
-    assert len(cycles) == 5
+    assert len(cycles) == 6
 
 
 def test_itc_benchmark_scores_each_matched_cycle_and_keeps_unmatched(tmp_path):
@@ -162,15 +173,24 @@ def test_itc_benchmark_scores_each_matched_cycle_and_keeps_unmatched(tmp_path):
     assert "asap-0000003" not in set(reference["compound_id"])
 
     result = build_itc_benchmark(_fits(), reference)
-    assert result.control_summary["n_cycles"] == 1
+    assert result.control_summary["n_cycles"] == 2
+    assert result.control_summary["actual_reference"] == "control_cycle_median"
+    np.testing.assert_allclose(
+        result.control_summary["rmse_pKD"], np.log10(2.0) / 2.0
+    )
     assert result.other_compound_summary["n_cycles_available"] == 4
     assert result.other_compound_summary["n_cycles_matched"] == 3
     assert result.other_compound_summary["n_compounds_matched"] == 2
     np.testing.assert_allclose(
-        result.other_compound_summary["kd_rmse_log10_uM"], 0.0
+        result.other_compound_summary["rmse_pKD"], 0.0
     )
-    assert result.other_compound_summary["spearman_rho"] == 1.0
-    assert result.other_compound_summary["pearson_r"] == 1.0
+    assert result.other_compound_summary["spearman_rho_pKD"] == 1.0
+    np.testing.assert_allclose(
+        result.other_compound_summary["pearson_r_pKD"], 1.0
+    )
+    assert {"predicted_pKD", "actual_pKD", "pKD_error"}.issubset(
+        result.other_compound_cycles.columns
+    )
     assert result.unmatched_compounds["compound_id"].tolist() == [
         "asap-0000003"
     ]
@@ -190,6 +210,7 @@ def test_output_writer_creates_private_benchmark_tables(tmp_path):
         "unmatched_compounds.csv",
         "control_summary.csv",
         "other_compound_summary.csv",
+        "predicted_vs_actual.png",
         "metrics.json",
         "manifest.json",
     }
