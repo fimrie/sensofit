@@ -149,3 +149,11 @@ sensofit/
 2. **ODE Refinement**: Use DK estimates as seeds for multi-start `scipy.optimize.least_squares` (TRF) against the full numerical ODE solution. The number of random starts is controlled by `n_starts` (default 3; use 1 for fast screening, 10–20 for robust estimates). The fit window is trimmed to [Injection, RinseEnd + margin] to exclude baseline artefacts.
 
 See [docs/fitting_approach.md](docs/fitting_approach.md) for details.
+
+
+## Current joint-reference fitting method
+
+Use `ode_fit_variant="joint_reference_offset_prefit_basin"` in `batch_fit`, or
+`--ode-fit-variant joint_reference_offset_prefit_basin` in the CLI. See the
+[method documentation](docs/current_fitting_method.md) for commands, fitting
+settings, input requirements, and reporting gates. The historical fitter remains the default.
